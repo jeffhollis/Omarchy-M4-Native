@@ -27,6 +27,7 @@ import unittest.mock
 from m4_board_identities import (BOARDS, FOREIGN_SOC, NEAR_MISS_BOARD, NEAR_MISS_SOC, QUALIFIED, ROOT, SOC, SOCS,
                                  TABLE, TABLE_PATH, TESTING, UNQUALIFIED, identity, refused_identities)
 from test_j713_gpu_air_gate import SOURCE as G16, item
+from test_m4_xr30 import MODULE as XR30, Xr30Fixture
 
 DOC = ROOT / 'docs/m4-boards.md'
 COMPATIBLE = 'sys/firmware/devicetree/base/compatible'
@@ -302,6 +303,19 @@ GATES = (
 def snapshot(root):
     return {str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
             for path in sorted(root.rglob('*'))}
+
+
+class Xr30BoardGate(Xr30Fixture):
+    """An otherwise eligible native display must not opt another Mac into private Mesa."""
+
+    def test_native_panel_selection_is_limited_to_the_two_airs(self):
+        for board in BOARDS:
+            with self.subTest(board=board['target']):
+                self.put(self.tree / 'compatible', identity(board))
+                if board['target'] in ('J713', 'J715'):
+                    self.assertEqual(XR30.inspect(self.root)['next_login'], 'private-mesa')
+                else:
+                    self.assert_bypass()
 
 
 class GraphicsBoardGate(unittest.TestCase):

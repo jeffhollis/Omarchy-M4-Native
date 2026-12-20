@@ -39,15 +39,19 @@ This route does not install or start the J713 daily update notifier.
 
 ### Shared updater migration on J713
 
-`omarchy-m4-update` 1-1 owns `/usr/bin/omarchy-m4-update` and
-`/usr/lib/omarchy-m4/m4-channel-setup.py`. Boot package 1-20 stops owning those
-files and depends on `omarchy-m4-update>=1-1`. The normal update upgrades boot
+The J713 receives [XR30 graphics](j715-xr30.md) on its full update route.
+The existing monitor configuration controls bit depth. Log out and back in
+when the updater requests a graphical login; a requested restart covers both.
+
+`omarchy-m4-update` 1-2 owns `/usr/bin/omarchy-m4-update` and
+`/usr/lib/omarchy-m4/m4-channel-setup.py`. Boot package 1-22 stops owning those
+files and depends on `omarchy-m4-update>=1-2`. The normal update upgrades boot
 and installs the shared updater in **one pacman transaction**, transferring
 file ownership without removing boot. Older setup scripts receive the common
 package through that dependency. There is no `replaces`, `conflicts`,
 file-deleting install script or `--overwrite` migration.
 
-Publishing the new updater without boot 1-20 would leave old J713 installations
+Publishing the new updater without boot 1-22 would leave old J713 installations
 unable to transfer those files. Publish both together. Installing the common
 package alone over an old boot package is not a supported migration path.
 The signed-package E2E harness covers the real pacman ownership transfer and
@@ -126,7 +130,7 @@ This is separate from Omarchy's own update indicator, which only watches the
 Run **`omarchy-m4-update`** and type your password. It refreshes only the M4
 repository and installs or upgrades only the M4 packages, including any new
 one, the same way the connect step does; nothing else on the system changes.
-(`omarchy-m4-boot` 1-5 added the command; 1-20 transfers it to the shared
+(`omarchy-m4-boot` 1-5 added the command; 1-22 transfers it to the shared
 `omarchy-m4-update` package. On a J713 with an older boot package,
 run the connect line once instead.) `omarchy update` also installs M4 fixes,
 but it updates the whole system as well, which is not qualified on this

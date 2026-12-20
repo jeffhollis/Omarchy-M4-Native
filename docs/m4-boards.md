@@ -45,6 +45,13 @@ a mini.
   below is an explicit exception, not a qualification.
 - `refused`: nothing installs or runs on it.
 
+## J713 graphics
+
+The J713 full update includes [XR30 graphics](j715-xr30.md). Only the
+native T8132 simple-framebuffer path qualifies; the owner's monitor rules
+still select bit depth. The J715-only package restrictions below do not
+apply to J713 updates.
+
 ## J715 graphics-only tester updates
 
 An already installed J715 tester can enroll through the existing channel setup

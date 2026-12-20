@@ -31,7 +31,8 @@ NOTCH_UNIT = 'usr/lib/systemd/user/omarchy-m4-notch.service'
 SPEAKER_DROP_IN = 'usr/lib/systemd/system/m4-j713-audio-register.service.d/20-m4-speaker-module.conf'
 MCA_DROP_IN = 'usr/lib/systemd/system/m4-j713-audio-register.service.d/25-m4-mca-module.conf'
 SPEAKER_DEP = 'omarchy-m4-speaker>=1-5'
-UPDATE_DEP = 'omarchy-m4-update>=1-1'
+UPDATE_DEP = 'omarchy-m4-update>=1-2'
+XR30_DEP = 'omarchy-m4-xr30>=26.3.0.r87ac51d-5'
 UPDATE_FILES = {'usr/bin/omarchy-m4-update': ('tools/omarchy-m4-update', 0o755),
                 'usr/lib/omarchy-m4/m4-channel-setup.py': ('tools/m4-channel-setup.py', 0o644),
                 'usr/share/licenses/omarchy-m4-update/MIT.txt': ('LICENSES/MIT.txt', 0o644)}
@@ -320,7 +321,7 @@ def check_package(channel, package, info, files, root, joins=None):
             require(files[path] == (mode, sha((ROOT / source).read_bytes())),
                     'Shared updater differs: ' + path)
         require(sorted(info.get('depend', [])) == ['pacman', 'python'] and
-                not info.get('conflict') and not info.get('replaces') and
+                not info.get('conflict') and not info.get('replaces') and not info.get('provides') and
                 info.get('.INSTALL', [None]) == [None],
                 'Shared updater must not pull in, replace or script changes to board packages')
     elif name == 'omarchy-m4-xr30':
@@ -339,7 +340,7 @@ def check_package(channel, package, info, files, root, joins=None):
         }
         xr30_install = sha((ROOT / 'packaging/omarchy-m4/omarchy-m4-xr30/omarchy-m4-xr30.install').read_bytes())
         require(all(re.split('[<>=]', item, maxsplit=1)[0] in allowed_dependencies for item in dependencies) and
-                not info.get('conflict') and not info.get('replaces'),
+                not info.get('conflict') and not info.get('replaces') and not info.get('provides'),
                 'Graphics package must not pull in, replace or script changes to board packages')
         require(info.get('.INSTALL') == [xr30_install],
                 'Graphics package install script differs from tracked source')
@@ -371,6 +372,8 @@ def check_package(channel, package, info, files, root, joins=None):
                 'Boot package must require ' + SPEAKER_DEP)
         require(UPDATE_DEP in info.get('depend', []),
                 'Boot package must require ' + UPDATE_DEP)
+        require(XR30_DEP in info.get('depend', []),
+                'Boot package must require ' + XR30_DEP)
         boot_kernel = channel['boot_kernel']
         image = files.get(boot_kernel['path'])
         require(image and image[1] == boot_kernel['image_sha256'],
@@ -485,6 +488,8 @@ def check_package(channel, package, info, files, root, joins=None):
         require(sorted(info.get('depend', [])) == ['gst-plugins-base-libs>=1.28.7', 'gstreamer>=1.28.7', 'libpulse'],
                 'GStreamer sink package dependencies changed')
     elif name == 'omarchy-m4-keyring':
+        require(not any(info.get(key) for key in ('depend', 'conflict', 'replaces', 'provides')),
+                'Shared keyring must not pull in or replace board packages')
         check_keyring(channel, root / 'usr/share/pacman/keyrings')
     return name
 

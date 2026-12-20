@@ -31,7 +31,7 @@ class Xr30Fixture(unittest.TestCase):
         self.root = Path(temporary.name)
         self.tree = self.root / MODULE.DT
         self.node = self.tree / 'chosen/framebuffer@1000'
-        self.put(self.tree / 'compatible', b'apple,t8140\0apple,j715\0')
+        self.put(self.tree / 'compatible', b'apple,j715\0apple,t8132\0')
         self.put(self.node / 'compatible', b'simple-framebuffer\0')
         self.put(self.node / 'format', b'x2r10g10b10\0')
         self.card = self.root / MODULE.DRM / 'card0'
@@ -87,8 +87,24 @@ class Xr30Tests(Xr30Fixture):
         self.assertEqual((report['eligible'], report['panel'], report['next_login']),
                          (True, 'Unknown-1', 'private-mesa'))
 
+    def test_j713_login_and_hold_preserve_owner_monitor_policy(self):
+        for suffix in (b'', b'apple,arm-platform\0'):
+            with self.subTest(suffix=suffix):
+                self.put(self.tree / 'compatible', b'apple,j713\0apple,t8132\0' + suffix)
+                result = self.launch()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                env = json.loads(result.stdout)['environment']
+                self.assertEqual(env['GBM_BACKENDS_PATH'], '/usr/lib/omarchy-m4/mesa/lib/gbm')
+                self.assertEqual(env['ASAHI_MESA_DEBUG'], 'nocompress')
+                self.run_tool('--disable')
+                self.assert_bypass()
+                self.run_tool('--enable')
+                self.assertEqual(self.protected[0].read_bytes(), b'owner content\n')
+
     def test_other_boards_and_partial_tokens_preserve_environment(self):
-        for value in (b'apple,j713\0', b'apple,j715x\0', b'xapple,j715\0', b'apple,j715'):
+        for value in (b'apple,j713\0', b'apple,j715x\0', b'xapple,j715\0', b'apple,j715',
+                      b'apple,j713\0apple,t8140\0', b'apple,j713x\0apple,t8132\0',
+                      b'apple,j713\0apple,t8132', b'apple,j713\0apple,j715\0apple,t8132\0'):
             with self.subTest(value=value):
                 self.put(self.tree / 'compatible', value)
                 self.assert_bypass()
@@ -404,7 +420,7 @@ assert(calls == expected)
                 with mock.patch.object(MODULE.os, 'fork', side_effect=AssertionError('user access')):
                     with self.assertRaises(MODULE.Refused):
                         MODULE.format_hook(self.root)
-        self.put(self.tree / 'compatible', b'apple,j715\0')
+        self.put(self.tree / 'compatible', b'apple,j713\0apple,t8132\0')
         self.put(self.node / 'format', b'x8r8g8b8\0')
         with mock.patch.object(MODULE.os, 'fork', side_effect=AssertionError('user access')):
             with self.assertRaises(MODULE.Refused):

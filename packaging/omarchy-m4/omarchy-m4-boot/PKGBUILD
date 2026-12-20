@@ -5,7 +5,7 @@
 # and the m1n1-* notices from display/j713/m1n1-base/, by tools/build-m4-packages.py.
 pkgname=omarchy-m4-boot
 pkgver=1
-pkgrel=21
+pkgrel=22
 pkgdesc='Keeps the J713 boot.bin in step with the packaged M4 kernel and devicetree'
 arch=('aarch64')
 url='https://github.com/kazuhidet/Omarchy-M4-Native'
@@ -35,11 +35,13 @@ license=('MIT' 'GPL-2.0-only' 'GPL-2.0-or-later OR MIT' 'BSD-2-Clause OR GPL-2.0
 # notch helper uses that resume command. A non-regular hold is refused, a
 # non-string kernel pin is refused, and a refusal names the rooted recovery
 # journal. Boot 1-18 preserves boot holds and newer installed channel packages.
-# 1-20 transfers the two common updater files in the same pacman transaction.
+# Boot 1-22 transfers the two common updater files in the same pacman transaction.
 # Do not add replaces/conflicts: the J713 boot package remains installed.
-# The XR30 package is inert on J713; its dependency lets older setup scripts
-# deliver the new channel package without a separate installation command.
-depends=('python' 'pacman' 'omarchy-m4-update>=1-1' 'omarchy-m4-xr30' 'omarchy-m4-gpu' 'omarchy-m4-headphones' 'omarchy-m4-cpu' 'omarchy-m4-evdi' 'omarchy-m4-backlight' 'omarchy-m4-speaker>=1-5')
+# Older setup scripts omit both packages. Require the J713-capable XR30 runtime
+# and shared updater even if earlier tester packages are already installed.
+depends=('python' 'pacman' 'omarchy-m4-update>=1-2' 'omarchy-m4-xr30>=26.3.0.r87ac51d-5'
+         'omarchy-m4-gpu' 'omarchy-m4-headphones' 'omarchy-m4-cpu' 'omarchy-m4-evdi'
+         'omarchy-m4-backlight' 'omarchy-m4-speaker>=1-5')
 install=omarchy-m4-boot.install
 options=('!strip' '!debug')
 # The CPU frequency, CPU temperature, CPU thermal zone and boost-state devicetree, with P

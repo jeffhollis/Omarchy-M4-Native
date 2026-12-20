@@ -214,8 +214,9 @@ class SetupTests(SetupFixture):
     def test_connects_without_a_system_upgrade(self):
         system = FakeSystem(self.root)
         result = self.setup_with(system)
-        self.assertEqual((result['status'], result['restart_needed']),
-                         ('connected; future M4 fixes arrive with omarchy-m4-update', False))
+        self.assertTrue(result['graphical_login_needed'])
+        self.assertFalse(result['restart_needed'])
+        self.assertIn('next graphical login', result['status'])
         pacman = self.pacman_of(system)
         self.assertEqual(pacman[0][-2:], ['-Q', 'linux-m4-omarchy'])
         self.assertEqual(pacman[1][-2:], ['-Q', 'gst-plugins-good'])
@@ -338,6 +339,15 @@ class SetupTests(SetupFixture):
         self.assertEqual(installs[0][-len(expected):], expected)
         self.assertEqual(result['install'], [missing])
 
+    def test_j713_graphics_update_keeps_full_route_and_composer(self):
+        system = FakeSystem(self.root, installed=MODULE.PACKAGES, upgradable=('omarchy-m4-xr30',))
+        result = self.setup_with(system)
+        self.assertEqual(result['scope'], 'j713-full')
+        self.assertEqual(result['install'], ['omarchy-m4-xr30'])
+        self.assertEqual(result['boot'], 'current')
+        self.assertTrue(result['graphical_login_needed'])
+        self.assertFalse(result['restart_needed'])
+
     def test_current_packages_skip_empty_install_and_still_finish(self):
         system = FakeSystem(self.root, installed=tuple(CHANNEL['packages']))
         seen = []
@@ -355,6 +365,7 @@ class SetupTests(SetupFixture):
         self.assertEqual(compose[0][-1], '--apply')
         self.assertEqual(seen, [True])
         self.assertEqual(result['install'], [])
+        self.assertFalse(result['graphical_login_needed'])
         self.assertEqual(result['boot'], 'current')
         self.assertEqual((result['status'], result['restart_needed'], result['applied']),
                          (QUIET_STATUS, False, True))
@@ -652,7 +663,7 @@ class SetupTests(SetupFixture):
             self.assertEqual(other(self.root), False)
         if not through_setup:
             return
-        result = self.setup_with(FakeSystem(self.root))
+        result = self.setup_with(FakeSystem(self.root, installed=MODULE.PACKAGES))
         self.assertEqual((result['restart_needed'], result['status']),
                          (needed, APPLY_STATUS if needed else QUIET_STATUS))
 
@@ -673,7 +684,7 @@ class SetupTests(SetupFixture):
         self.assertEqual(MODULE.speaker_pending(self.root), speaker)
         self.assertEqual(MODULE.mca_pending(self.root), mca)
         restart = speaker or mca
-        result = self.setup_with(FakeSystem(self.root))
+        result = self.setup_with(FakeSystem(self.root, installed=MODULE.PACKAGES))
         self.assertEqual((result['restart_needed'], result['status']),
                          (restart, APPLY_STATUS if restart else QUIET_STATUS))
 
@@ -1532,7 +1543,9 @@ class SetupTests(SetupFixture):
         with mock.patch.object(MODULE.Machine, 'compose', return_value=MODULE.HELD_BOOT):
             result = self.setup_with(FakeSystem(self.root))
         self.assertEqual((result['boot'], result['restart_needed']), (MODULE.HELD_BOOT, False))
-        self.assertEqual(result['status'], 'connected; boot updates remain held')
+        self.assertTrue(result['graphical_login_needed'])
+        self.assertIn('next graphical login', result['status'])
+        self.assertIn('boot updates remain held', result['status'])
         self.assertNotIn('restart', result['status'])
 
     def test_held_boot_still_restarts_for_pending_stock_gpu(self):
@@ -1547,6 +1560,7 @@ class SetupTests(SetupFixture):
             result = self.setup_with(FakeSystem(self.root))
         self.assertEqual(result['boot'], MODULE.HELD_BOOT)
         self.assertTrue(result['restart_needed'])
+        self.assertFalse(result['graphical_login_needed'])
         self.assertEqual(result['status'],
                          'connected; restart once to apply the other update; boot updates remain held')
 

@@ -74,10 +74,10 @@ depends=(python)
 package() { install -Dm644 /dev/null "$pkgdir/usr/bin/m4-speaker-module"; }
 '''
 # Real ALPM file-ownership migration, with synthetic old contents. This is not
-# a rebuild of 1-19; it reproduces its ownership of the two common files.
+# a rebuild of 1-21; it reproduces its ownership of the two common files.
 OLD_BOOT = '''pkgname=omarchy-m4-boot
 pkgver=1
-pkgrel=19
+pkgrel=21
 arch=(aarch64)
 depends=(python pacman)
 package() {
@@ -409,7 +409,7 @@ def main():
             stub, = local.glob('e2e-system-*.pkg.tar.zst')
             # --noscriptlet: the legacy stubs do not run hooks. Later setup calls the composer explicitly.
             pacman = sandbox(root, old, stub, old_speaker)
-            old_boot, = local.glob('omarchy-m4-boot-1-19-*.pkg.tar.zst')
+            old_boot, = local.glob('omarchy-m4-boot-1-21-*.pkg.tar.zst')
             sudo(*pacman, '-U', '--noconfirm', '--noscriptlet', old_boot)
             common_paths = ('usr/bin/omarchy-m4-update', 'usr/lib/omarchy-m4/m4-channel-setup.py')
             for path in common_paths:
@@ -450,6 +450,12 @@ def main():
                     require('omarchy-m4-speaker 1-5' in run(*pacman, '-Q', 'omarchy-m4-speaker',
                                                            capture_output=True, text=True).stdout,
                             'The boot dependency did not upgrade the speaker stub to 1-5')
+                    for name in ('omarchy-m4-boot', 'omarchy-m4-update', 'omarchy-m4-xr30'):
+                        installed = run(*pacman, '-Q', name, capture_output=True, text=True).stdout.strip()
+                        require(installed == package_version(by_name[name]), 'First update did not migrate ' + name)
+                    init = 'usr/lib/omarchy-m4/early-root/init'
+                    require((root / init).read_bytes() == (ROOT / 'tools/m4-ssd-init').read_bytes(),
+                            'Boot upgrade lost the staged early-root /init')
                     for path in common_paths:
                         owner = run(*pacman, '-Qoq', root / path, capture_output=True, text=True).stdout.strip()
                         require(owner == 'omarchy-m4-update', 'Shared file ownership did not migrate: ' + path)
@@ -568,7 +574,9 @@ def main():
                 sudo('install', '-Dm644', temporary, graphics / name)
             graphics_before = snapshot(graphics)
             base_image = (graphics / 'usr/lib/omarchy-m4/Image.gz').read_bytes()
-            installed_before = set(run(*graphics_pacman, '-Qq', capture_output=True, text=True).stdout.splitlines())
+            installed_before = set(run(*graphics_pacman, '-Q', capture_output=True, text=True).stdout.splitlines())
+            graphics_packages = ['omarchy-m4-keyring', 'omarchy-m4-update', 'omarchy-m4-xr30']
+            expected = installed_before | {package_version(by_name[name]) for name in graphics_packages}
             graphics_setup = ['python3', ROOT / 'tools/m4-channel-setup.py', '--root', graphics,
                               '--server', f'file://{scratch}/repo', '--key-file', key,
                               '--fingerprint', fingerprint, '--apply']
@@ -580,17 +588,14 @@ def main():
                 require(plan['scope'] == 'j715-graphics' and plan['restart_needed'] is False and
                         plan['graphical_login_needed'] is (attempt == 0),
                         'J715 graphics setup reported boot work or an incorrect login requirement')
-                require(plan['install'] == (['omarchy-m4-keyring', 'omarchy-m4-update', 'omarchy-m4-xr30']
-                                            if attempt == 0 else []),
+                require(plan['install'] == (graphics_packages if attempt == 0 else []),
                         'J715 selected packages outside the graphics route')
+                installed = run(*graphics_pacman, '-Q', capture_output=True, text=True).stdout.splitlines()
+                require(set(installed) == expected, 'J715 dependency closure escaped graphics scope')
                 require('m4-boot-compose' not in result.stderr, 'J715 invoked the J713 composer')
                 require(snapshot(graphics) == graphics_before, 'J715 changed boot or protected stack files')
                 require((graphics / 'usr/lib/omarchy-m4/Image.gz').read_bytes() == base_image,
                         'J715 changed its installed kernel image')
-            installed_after = set(run(*graphics_pacman, '-Qq', capture_output=True, text=True).stdout.splitlines())
-            require(installed_after - installed_before ==
-                    {'omarchy-m4-keyring', 'omarchy-m4-update', 'omarchy-m4-xr30'} and
-                    installed_before <= installed_after, 'J715 dependency closure escaped graphics scope')
             require(not (graphics / 'usr/bin/m4-boot-compose').exists(), 'J715 acquired the boot composer')
             require(run(*graphics_pacman, '-Q', 'linux-m4-omarchy', capture_output=True,
                         text=True).stdout.strip() == package_version(old), 'J715 upgraded the tester base package')

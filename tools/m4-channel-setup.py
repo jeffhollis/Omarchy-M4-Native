@@ -674,8 +674,8 @@ def connect(root, apply, server, key, fingerprints, output):
             raise Refused(str(error) + '; pacman.conf was restored and the boot update may be partial. '
                           'Inspect m4-boot-compose and resume the pending operation it reports '
                           'after fixing the cause, then rerun omarchy-m4-update') from error
+    login = 'omarchy-m4-xr30' in selected
     if graphics:
-        login = 'omarchy-m4-xr30' in selected
         plan.update(applied=True, boot='unchanged; graphics-only update', restart_needed=False,
                     graphical_login_needed=login,
                     status=('connected; graphics update takes effect at next graphical login' if login else
@@ -692,13 +692,18 @@ def connect(root, apply, server, key, fingerprints, output):
                backlight_pending(root))
     if boot == HELD_BOOT and restart:
         text = 'connected; restart once to apply the other update; boot updates remain held'
-    elif boot == HELD_BOOT:
-        text = 'connected; boot updates remain held'
     elif restart:
         text = 'connected; restart once to apply the update'
+    elif login:
+        text = 'connected; graphics update takes effect at next graphical login'
+        if boot == HELD_BOOT:
+            text += '; boot updates remain held'
+    elif boot == HELD_BOOT:
+        text = 'connected; boot updates remain held'
     else:
         text = 'connected; future M4 fixes arrive with omarchy-m4-update'
-    plan.update(applied=True, boot=boot, restart_needed=restart, status=text)
+    plan.update(applied=True, boot=boot, restart_needed=restart,
+                graphical_login_needed=login and not restart, status=text)
     return plan
 
 

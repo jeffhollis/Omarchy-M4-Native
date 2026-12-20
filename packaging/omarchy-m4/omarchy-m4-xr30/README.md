@@ -1,4 +1,4 @@
-# J715 XR30 session selection
+# J713 and J715 XR30 session selection
 
 Package integration installs `tools/m4-xr30.py` as executable
 `/usr/bin/m4-xr30`, and `90-m4-xr30.conf` as
@@ -7,8 +7,9 @@ The separately pinned GL-only Mesa prefix lives at `/usr/lib/omarchy-m4/mesa`.
 No install or upgrade hook may restart a compositor. The private experimental
 per-user `95-xr30.conf` is not a package file; its local migration is separate.
 
-At the next session start, the wrapper requires the exact DT compatible token
-`apple,j715`, one connected DRM connector whose device is bound to
+At the next session start, the wrapper requires a J713 or J715 DT identity
+followed by `apple,t8132` and optionally `apple,arm-platform`, one connected
+DRM connector whose device is bound to
 `simple-framebuffer`, and that device's `chosen` DT node with compatible token
 `simple-framebuffer` and format `x2r10g10b10`. Disabled nodes do not qualify.
 The prefix must contain `lib/`, `lib/gbm/`, `lib/dri/` and
@@ -50,7 +51,7 @@ this is not full graphics-stack qualification.
 Release 4 delivers the quirk automatically through `omarchy-m4-update`.
 The package install/upgrade hook mirrors the lid/backlight migrations: it
 drops to each login owner's UID and groups before accessing configuration.
-On a qualified J715 native XR30 simpledrm panel, it appends an idempotent block
+On a qualified J713 or J715 native XR30 simpledrm panel, it appends an idempotent block
 to an existing regular `looknfeel.lua` explicitly loaded by the owner's
 Omarchy `hyprland.lua`. Missing, symlinked or unrecognized configurations are
 left alone; existing owner quirk settings in either file are preserved.

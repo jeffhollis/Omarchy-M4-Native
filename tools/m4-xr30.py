@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Select the packaged Mesa prefix for a qualified J715 compositor at login.
+"""Select the packaged Mesa prefix for a qualified M4 Air compositor at login.
 
 Monitor configuration remains the owner's responsibility. This wrapper neither
 requests a bit depth nor contacts a running compositor. --disable and --enable
@@ -22,7 +22,7 @@ PREFIX = 'usr/lib/omarchy-m4/mesa'
 VENDOR = 'share/glvnd/egl_vendor.d/50_mesa.json'
 STATE = 'var/lib/omarchy-m4/xr30'
 LAUNCHER = 'usr/bin/start-hyprland'
-FORMAT_MARKER = '-- J715 simpledrm alpha formats (omarchy-m4-xr30)'
+FORMAT_MARKER = '-- M4 Air simpledrm alpha formats (omarchy-m4-xr30)'
 # Runtime gating also covers a later compositor upgrade or downgrade. hl.version()
 # returns HYPRLAND_VERSION (src/config/lua/bindings/LuaBindingsToplevel.cpp).
 FORMAT_QUIRK = FORMAT_MARKER + '''
@@ -48,8 +48,10 @@ def tokens(path):
 def native_panel(root):
     """Find one connected DRM connector backed by the native XR30 framebuffer."""
     tree = root / DT
-    if b'apple,j715' not in tokens(tree / 'compatible'):
-        raise Refused('board is not apple,j715')
+    compatible = tokens(tree / 'compatible')
+    if (not compatible or compatible[0] not in (b'apple,j713', b'apple,j715') or
+            compatible[1:] not in ([b'apple,t8132'], [b'apple,t8132', b'apple,arm-platform'])):
+        raise Refused('expected a J713 or J715 Air with T8132')
     panels = []
     for card in sorted((root / DRM).glob('card*')):
         if not re.fullmatch(r'card[0-9]+', card.name):
@@ -185,7 +187,7 @@ def add_format_quirk(home: Path, apply: bool) -> str:
 
 def format_hook(root: Path) -> dict[str, str]:
     """Mirror the lid/backlight hook: root enumerates, owner accesses files."""
-    native_panel(root)  # Inert on J713 and non-native/non-XR30 displays.
+    native_panel(root)
     report = {}
     for line in (root / 'etc/passwd').read_text().splitlines():
         fields = line.split(':')
@@ -236,7 +238,7 @@ def main(argv=None):
             report = format_hook(root)
             print(json.dumps(report, indent=2, sort_keys=True))
             if any(value.startswith('added') for value in report.values()):
-                print('==> J715 alpha format quirk added. Log out and back in once to apply it.')
+                print('==> M4 Air alpha format quirk added. Log out and back in once to apply it.')
             return 0
         if args.enable or args.disable:
             set_enabled(root, args.enable)

@@ -48,7 +48,9 @@ def covers_protected(path, protected):
     return path.endswith('/') and any(p.startswith(path) for p in protected)
 
 
-BOOT_VERSION = '1-20'
+BOOT_VERSION = '1-22'
+UPDATE_VERSION = '1-2'
+XR30_VERSION = '26.3.0.r87ac51d-5'
 SPEAKER_VERSION = '1-5'
 
 
@@ -185,7 +187,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_common_recipe_owns_only_the_migrated_files(self):
         # Given recipes sourced by bash exactly as makepkg sources them.
-        names = ('omarchy-m4-update', 'omarchy-m4-boot')
+        names = ('omarchy-m4-update', 'omarchy-m4-boot', 'omarchy-m4-xr30')
         metadata = {}
         for name in names:
             result = subprocess.run(['bash', '-c',
@@ -195,8 +197,11 @@ class RecipeTests(unittest.TestCase):
             metadata[name] = result.stdout.splitlines()
         # Then boot retains its identity and brings the independent common package.
         self.assertEqual(metadata['omarchy-m4-boot'][0], BOOT_VERSION)
-        self.assertIn('omarchy-m4-update>=1-1', metadata['omarchy-m4-boot'][1:])
-        self.assertEqual(metadata['omarchy-m4-update'], ['1-1', 'python', 'pacman'])
+        self.assertEqual(metadata['omarchy-m4-update'], [UPDATE_VERSION, 'python', 'pacman'])
+        self.assertEqual(metadata['omarchy-m4-xr30'][0], XR30_VERSION)
+        self.assertIn('omarchy-m4-xr30>=' + XR30_VERSION, metadata['omarchy-m4-boot'][1:])
+        for name in ('omarchy-m4-boot', 'omarchy-m4-xr30'):
+            self.assertIn('omarchy-m4-update>=' + UPDATE_VERSION, metadata[name][1:])
         # Invoke package(), without compilation or makepkg, to check real file ownership.
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
@@ -344,7 +349,7 @@ class PolicyTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         info = info or {'pkgname': [name], 'pkgver': [version], 'arch': [arch]}
-        return Path(f'{name}-{version}-{arch}.pkg.tar.zst'), info, files, root
+        return Path(f"{name}-{info['pkgver'][0]}-{arch}.pkg.tar.zst"), info, files, root
 
     def test_protected_unlisted_and_writable_files_are_rejected(self):
         cases = (
@@ -360,11 +365,12 @@ class PolicyTests(unittest.TestCase):
 
     def test_shared_updater_rejects_board_dependencies_and_migration_scriptlets(self):
         files = {path: (mode, file_sha(source)) for path, (source, mode) in CHECK.UPDATE_FILES.items()}
-        info = {'pkgname': ['omarchy-m4-update'], 'pkgver': ['1-1'], 'arch': ['aarch64'],
+        info = {'pkgname': ['omarchy-m4-update'], 'pkgver': [UPDATE_VERSION], 'arch': ['aarch64'],
                 'depend': ['python', 'pacman'], '.INSTALL': [None]}
         CHECK.check_package(CHANNEL, *self.package('omarchy-m4-update', files, info))
         for change in ({'depend': ['python', 'pacman', 'omarchy-m4-boot']},
-                       {'conflict': ['omarchy-m4-boot<1-20']}, {'replaces': ['omarchy-m4-boot']},
+                       {'conflict': ['omarchy-m4-boot<1-22']}, {'replaces': ['omarchy-m4-boot']},
+                       {'provides': ['omarchy-m4-boot']},
                        {'.INSTALL': ['scriptlet']}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'board packages'):
                 CHECK.check_package(CHANNEL, *self.package('omarchy-m4-update', files, {**info, **change}))
@@ -373,20 +379,36 @@ class PolicyTests(unittest.TestCase):
                 CHECK.check_package(CHANNEL, *self.package(
                     'omarchy-m4-update', {p: value for p, value in files.items() if p != path}, info))
 
+    def test_shared_keyring_cannot_change_board_packages(self):
+        name = 'omarchy-m4-keyring'
+        files = {path: (0o644, 'a' * 64) for path in CHANNEL['allowed_paths'][name]}
+        for relation in ('depend', 'conflict', 'replaces', 'provides'):
+            package, info, files, root = self.package(name, files, arch='any')
+            info[relation] = ['omarchy-m4-boot']
+            with self.subTest(relation=relation), self.assertRaisesRegex(ValueError, 'board packages'):
+                CHECK.check_package(CHANNEL, package, info, files, root)
+
     def test_graphics_package_cannot_depend_on_boot_or_board_packages(self):
         files = {
             'usr/bin/m4-xr30': (0o755, file_sha('tools/m4-xr30.py')),
             'usr/lib/systemd/user/wayland-wm@hyprland.desktop.service.d/90-m4-xr30.conf':
                 (0o644, file_sha('packaging/omarchy-m4/omarchy-m4-xr30/90-m4-xr30.conf')),
         }
-        info = {'pkgname': ['omarchy-m4-xr30'], 'pkgver': ['1-1'], 'arch': ['aarch64'],
-                'depend': ['python', 'omarchy-m4-update>=1-1'],
+        info = {'pkgname': ['omarchy-m4-xr30'], 'pkgver': [XR30_VERSION], 'arch': ['aarch64'],
+                'depend': ['python', 'omarchy-m4-update>=' + UPDATE_VERSION],
                 '.INSTALL': [file_sha('packaging/omarchy-m4/omarchy-m4-xr30/omarchy-m4-xr30.install')]}
         CHECK.check_package(CHANNEL, *self.package('omarchy-m4-xr30', files, info))
         for dependency in ('omarchy-m4-boot', 'linux-m4-omarchy', 'omarchy-m4-gpu', 'omarchy-m4-speaker'):
             with self.subTest(dependency=dependency), self.assertRaisesRegex(ValueError, 'board packages'):
                 CHECK.check_package(CHANNEL, *self.package(
                     'omarchy-m4-xr30', files, {**info, 'depend': [*info['depend'], dependency]}))
+        for relation in ('conflict', 'replaces', 'provides'):
+            with self.subTest(relation=relation), self.assertRaisesRegex(ValueError, 'board packages'):
+                CHECK.check_package(CHANNEL, *self.package(
+                    'omarchy-m4-xr30', files, {**info, relation: ['omarchy-m4-boot']}))
+        with self.assertRaisesRegex(ValueError, 'must require omarchy-m4-update'):
+            CHECK.check_package(CHANNEL, *self.package(
+                'omarchy-m4-xr30', files, {**info, 'depend': ['python', 'omarchy-m4-update>=1-1']}))
         for script in ([None], ['0' * 64]):
             with self.subTest(script=script), self.assertRaisesRegex(ValueError, 'install script'):
                 CHECK.check_package(CHANNEL, *self.package(
@@ -398,8 +420,8 @@ class PolicyTests(unittest.TestCase):
             'usr/lib/systemd/user/wayland-wm@hyprland.desktop.service.d/90-m4-xr30.conf':
                 (0o644, file_sha('packaging/omarchy-m4/omarchy-m4-xr30/90-m4-xr30.conf')),
         }
-        info = {'pkgname': ['omarchy-m4-xr30'], 'pkgver': ['1-1'], 'arch': ['aarch64'],
-                'depend': ['python', 'omarchy-m4-update>=1-1'],
+        info = {'pkgname': ['omarchy-m4-xr30'], 'pkgver': [XR30_VERSION], 'arch': ['aarch64'],
+                'depend': ['python', 'omarchy-m4-update>=' + UPDATE_VERSION],
                 '.INSTALL': [file_sha('packaging/omarchy-m4/omarchy-m4-xr30/omarchy-m4-xr30.install')]}
         for path, (mode, digest) in files.items():
             for change, invalid in (
@@ -413,10 +435,13 @@ class PolicyTests(unittest.TestCase):
     def test_boot_requires_common_package_without_owning_its_files(self):
         files = {**self.boot_files(), CHECK.REALTIME: (0o644, file_sha(
                  'packaging/omarchy-m4/omarchy-m4-boot/speakersafetyd-j713-realtime.conf'))}
-        info = self.boot_info()
-        info['depend'].remove('omarchy-m4-update>=1-1')
-        with self.assertRaisesRegex(ValueError, 'must require omarchy-m4-update'):
-            CHECK.check_package(CHANNEL, *self.boot_package(files, info))
+        for name, previous in (('omarchy-m4-update', '1-1'), ('omarchy-m4-xr30', '26.3.0.r87ac51d-4')):
+            for replacement in ([], [name], [name + '>=' + previous]):
+                info = self.boot_info()
+                info['depend'] = [d for d in info['depend'] if not d.startswith(name)] + replacement
+                with self.subTest(name=name, replacement=replacement), self.assertRaisesRegex(
+                        ValueError, 'must require ' + name):
+                    CHECK.check_package(CHANNEL, *self.boot_package(files, info))
         # Even an erroneous allowlist cannot authorize double ownership.
         channel = json.loads(json.dumps(CHANNEL))
         path = 'usr/bin/omarchy-m4-update'
@@ -665,7 +690,7 @@ class PolicyTests(unittest.TestCase):
         return {'pkgname': ['omarchy-m4-boot'], 'pkgver': [BOOT_VERSION], 'arch': ['aarch64'],
                 'depend': ['python', 'pacman', 'omarchy-m4-gpu', 'omarchy-m4-headphones', 'omarchy-m4-cpu',
                            'omarchy-m4-evdi', 'omarchy-m4-backlight', 'omarchy-m4-speaker>=1-5',
-                           'omarchy-m4-update>=1-1']}
+                           'omarchy-m4-update>=' + UPDATE_VERSION, 'omarchy-m4-xr30>=' + XR30_VERSION]}
 
     def boot_files(self):
         """A boot package that passes every check except the ones under test, unpacked on disk."""
@@ -686,8 +711,6 @@ class PolicyTests(unittest.TestCase):
                 'usr/bin/m4-boot-compose': (0o755, hashlib.sha256(composer).hexdigest()),
                 'usr/share/libalpm/hooks/90-omarchy-m4-boot.hook': (0o644, hashlib.sha256(hook).hexdigest()),
                 'usr/lib/omarchy-m4/j713.dtb': (0o644, CHANNEL['devicetree']['sha256']),
-                'usr/bin/omarchy-m4-update': (0o755, file_sha('tools/omarchy-m4-update')),
-                'usr/lib/omarchy-m4/m4-channel-setup.py': (0o644, file_sha('tools/m4-channel-setup.py')),
                 'usr/lib/omarchy-m4/early-root/init': (0o644, file_sha('tools/m4-ssd-init')),
                 pin['path']: (0o644, pin['image_sha256'])}
 
