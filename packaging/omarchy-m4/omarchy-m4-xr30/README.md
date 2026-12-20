@@ -20,10 +20,11 @@ environment and launch the ordinary compositor.
 Qualified sessions prepend the private `lib/` to `LD_LIBRARY_PATH` and select
 the private GBM backend, DRI drivers and EGL vendor manifest with
 `GBM_BACKENDS_PATH`, `LIBGL_DRIVERS_PATH` and
-`__EGL_VENDOR_LIBRARY_FILENAMES`. Selection applies to `start-hyprland` and
-its inherited process environment; this helper does not change the systemd
-user manager's environment. It does not spoof GL versions, select Vulkan
-drivers, alter `/opt/m4-mesa`, or change GPU checksum files.
+`__EGL_VENDOR_LIBRARY_FILENAMES`. The wrapper sets these for `start-hyprland`.
+A full Omarchy session can propagate them to the systemd user manager and
+other applications. A hold preserves the incoming environment, including any
+paths left by a previous session. The wrapper does not spoof GL versions,
+select Vulkan drivers, alter `/opt/m4-mesa`, or change GPU checksum files.
 
 Eligible sessions also retain `ASAHI_MESA_DEBUG=nocompress`, preserving any
 other debug flags. The source-pinned candidate crashed while preparing a color
