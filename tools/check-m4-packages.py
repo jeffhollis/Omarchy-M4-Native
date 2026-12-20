@@ -32,7 +32,7 @@ SPEAKER_DROP_IN = 'usr/lib/systemd/system/m4-j713-audio-register.service.d/20-m4
 MCA_DROP_IN = 'usr/lib/systemd/system/m4-j713-audio-register.service.d/25-m4-mca-module.conf'
 SPEAKER_DEP = 'omarchy-m4-speaker>=1-5'
 UPDATE_DEP = 'omarchy-m4-update>=1-2'
-XR30_DEP = 'omarchy-m4-xr30>=26.3.0.r87ac51d-5'
+XR30_DEP = 'omarchy-m4-xr30>=26.3.0.r87ac51d-6'
 UPDATE_FILES = {'usr/bin/omarchy-m4-update': ('tools/omarchy-m4-update', 0o755),
                 'usr/lib/omarchy-m4/m4-channel-setup.py': ('tools/m4-channel-setup.py', 0o644),
                 'usr/share/licenses/omarchy-m4-update/MIT.txt': ('LICENSES/MIT.txt', 0o644)}

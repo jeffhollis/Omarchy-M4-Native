@@ -201,7 +201,7 @@ class Xr30Tests(Xr30Fixture):
         environment = MODULE.session_environment(ORIGINAL, MODULE.inspect(self.root))
         prefix = '/usr/lib/omarchy-m4/mesa'
         self.assertEqual(environment, {
-            **ORIGINAL, 'LD_LIBRARY_PATH': prefix + '/lib:' + ORIGINAL['LD_LIBRARY_PATH'],
+            **ORIGINAL, 'LD_LIBRARY_PATH': prefix + '/lib:/owner/lib',
             'GBM_BACKENDS_PATH': prefix + '/lib/gbm', 'LIBGL_DRIVERS_PATH': prefix + '/lib/dri',
             '__EGL_VENDOR_LIBRARY_FILENAMES': prefix + '/share/glvnd/egl_vendor.d/50_mesa.json',
             'ASAHI_MESA_DEBUG': 'nocompress'})
@@ -215,6 +215,16 @@ class Xr30Tests(Xr30Fixture):
                 environment = MODULE.session_environment(
                     {**ORIGINAL, 'ASAHI_MESA_DEBUG': flags}, MODULE.inspect(self.root))
                 self.assertEqual(environment['ASAHI_MESA_DEBUG'], expected)
+
+    def test_repeated_selection_excludes_legacy_egl_but_preserves_other_paths(self):
+        original = {'LD_LIBRARY_PATH': '/first::/opt/m4-mesa/lib/;/opt/m4-mesa/lib64:/opt/m4-mesa/lib:'}
+        report = MODULE.inspect(self.root)
+        selected = MODULE.session_environment(original, report)
+        self.assertEqual(selected['LD_LIBRARY_PATH'],
+                         '/usr/lib/omarchy-m4/mesa/lib:/first:/opt/m4-mesa/lib64')
+        self.assertEqual(MODULE.session_environment(selected, report), selected)
+        self.put(self.hold, b'')
+        self.assertEqual(MODULE.session_environment(original, MODULE.inspect(self.root)), original)
 
     def test_empty_library_path_does_not_add_current_directory(self):
         for original in ({}, {'LD_LIBRARY_PATH': ''}):

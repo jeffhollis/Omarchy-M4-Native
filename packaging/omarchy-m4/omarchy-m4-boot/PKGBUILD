@@ -39,7 +39,7 @@ license=('MIT' 'GPL-2.0-only' 'GPL-2.0-or-later OR MIT' 'BSD-2-Clause OR GPL-2.0
 # Do not add replaces/conflicts: the J713 boot package remains installed.
 # Older setup scripts omit both packages. Require the J713-capable XR30 runtime
 # and shared updater even if earlier tester packages are already installed.
-depends=('python' 'pacman' 'omarchy-m4-update>=1-2' 'omarchy-m4-xr30>=26.3.0.r87ac51d-5'
+depends=('python' 'pacman' 'omarchy-m4-update>=1-2' 'omarchy-m4-xr30>=26.3.0.r87ac51d-6'
          'omarchy-m4-gpu' 'omarchy-m4-headphones' 'omarchy-m4-cpu' 'omarchy-m4-evdi'
          'omarchy-m4-backlight' 'omarchy-m4-speaker>=1-5')
 install=omarchy-m4-boot.install

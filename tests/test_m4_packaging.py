@@ -50,7 +50,7 @@ def covers_protected(path, protected):
 
 BOOT_VERSION = '1-22'
 UPDATE_VERSION = '1-2'
-XR30_VERSION = '26.3.0.r87ac51d-5'
+XR30_VERSION = '26.3.0.r87ac51d-6'
 SPEAKER_VERSION = '1-5'
 
 

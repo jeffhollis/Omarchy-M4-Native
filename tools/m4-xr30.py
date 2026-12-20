@@ -110,9 +110,15 @@ def session_environment(original, report):
     environment = original.copy()
     if report['eligible']:
         prefix = '/' + PREFIX
-        previous = environment.get('LD_LIBRARY_PATH', '')
+        # This build supplies the Mesa vendor, not libEGL.so.1. The old
+        # non-GLVND frontend would shadow system GLVND even after our prefix.
+        lib = prefix + '/lib'
+        paths = [lib]
+        for path in re.split(r'[:;]', original.get('LD_LIBRARY_PATH', '')):
+            if path and path.rstrip('/') not in (lib, '/opt/m4-mesa/lib'):
+                paths.append(path)
         environment.update({
-            'LD_LIBRARY_PATH': prefix + '/lib' + (':' + previous if previous else ''),
+            'LD_LIBRARY_PATH': ':'.join(paths),
             'GBM_BACKENDS_PATH': prefix + '/lib/gbm',
             'LIBGL_DRIVERS_PATH': prefix + '/lib/dri',
             '__EGL_VENDOR_LIBRARY_FILENAMES': prefix + '/' + VENDOR,

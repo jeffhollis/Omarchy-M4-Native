@@ -17,7 +17,9 @@ The prefix must contain `lib/`, `lib/gbm/`, `lib/dri/` and
 data, missing prefix contents, or a global hold preserve the incoming
 environment and launch the ordinary compositor.
 
-Qualified sessions prepend the private `lib/` to `LD_LIBRARY_PATH` and select
+Qualified sessions prepend the private `lib/` to `LD_LIBRARY_PATH` and drop
+`/opt/m4-mesa/lib` from that search path so the legacy `libEGL.so.1` cannot
+shadow the system GLVND frontend. No files under `/opt` are changed. They select
 the private GBM backend, DRI drivers and EGL vendor manifest with
 `GBM_BACKENDS_PATH`, `LIBGL_DRIVERS_PATH` and
 `__EGL_VENDOR_LIBRARY_FILENAMES`. The wrapper sets these for `start-hyprland`.
