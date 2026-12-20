@@ -2,8 +2,12 @@
   "schema": 1,
   "repository": "omarchy-m4",
   "release_tag": "packages",
-  "server": "https://github.com/Kb2uka/Omarchy-M4-Native/releases/download/packages",
+  "server": "https://github.com/kazuhidet/Omarchy-M4-Native/releases/download/packages",
   "signing_fingerprint": "578DF78177CF6DF29B888B8C9404F3CC90797A50",
+  "trusted_fingerprints": [
+    "578DF78177CF6DF29B888B8C9404F3CC90797A50"
+  ],
+  "revoked_fingerprints": [],
   "packages": [
     "omarchy-m4-keyring",
     "omarchy-m4-boot",
@@ -43,7 +47,8 @@
       "usr/lib/omarchy-m4/m4-channel-setup.py", "usr/lib/omarchy-m4/m4-lid-lock.py",
       "usr/bin/m4-notch", "usr/lib/omarchy-m4/backlight/stage2-hidden.bin",
       "usr/lib/omarchy-m4/backlight/stage2-shown.bin", "usr/lib/systemd/user/omarchy-m4-notch.service",
-      "usr/lib/omarchy-m4/retained-bounds/Image.gz"
+      "usr/lib/omarchy-m4/retained-bounds/Image.gz",
+      "usr/lib/omarchy-m4/early-root/init"
     ],
     "linux-m4-omarchy": [
       "usr/lib/modules/7.1.9-m4-gpu-backport-20261008/",

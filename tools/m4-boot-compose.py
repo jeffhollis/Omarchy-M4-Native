@@ -5,6 +5,10 @@
 
 boot.bin is per machine: its boot arguments and initramfs carry this owner's
 root partition and Apple firmware. Kernel/devicetree updates preserve both.
+The initramfs is the portable early-root gzip, padded to four bytes, then this
+owner's firmware CPIO. When omarchy-m4-boot ships a known early-root /init,
+only that gzip moves: its /init is replaced, and the result must be the known
+archive KNOWN_EARLY_ROOTS names. The firmware CPIO stays byte for byte.
 The native backlight additionally replaces only a known stage2, preserving the
 owner's notch preference, because its per-boot display reservations are required
 by the enabled backlight tree. Checks that fail before a write leave boot.bin
@@ -16,7 +20,9 @@ ordinary --apply, and the package hook leave that hold in place.
 """
 import argparse
 import contextlib
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -80,6 +86,31 @@ BACKLIGHT_LOADERS = {
     'shown': ('usr/lib/omarchy-m4/backlight/stage2-shown.bin',
               '692f656cd8f6dfb2530172da518f9e2e18e6c5032df3062cd603eb4539e4c405'),
 }
+# Early-root archives (the portable gzip at the start of the initramfs) in lineage
+# order, by the SHA-256 of their uncompressed CPIO, so a gzip made by another
+# zlib is still recognized. The firmware CPIO after it belongs to the owner and
+# never changes. A machine whose boot.bin carries a later archive keeps it.
+# fc173dd4 (gzip 0b4e8f8a): alpha.1. bc94f7f5 (gzip 4b46ee26): the same files
+# with #178's m4-ssd-init as /init, which loads nvme-apple with
+# flush_interval=0 (docs/j713-ssd-root-preparation.md).
+OLD_EARLY_ROOT = 'fc173dd4546456ae5986292a3d9ce2bd8d20788d4d8eec4b54861fa47882dc37'
+NEW_EARLY_ROOT = 'bc94f7f58bb6a6c1d475f54d69b09d499668a6fdb8986ff0f12db8e7dbd2a0c6'
+KNOWN_EARLY_ROOTS = {
+    OLD_EARLY_ROOT: 'v0.1.0-alpha.1',
+    NEW_EARLY_ROOT: 'flush-interval-0',
+}
+EARLY_ROOT_TRANSITIONS = {(OLD_EARLY_ROOT, NEW_EARLY_ROOT), (NEW_EARLY_ROOT, OLD_EARLY_ROOT)}
+# The /init each known archive carries: the packaged one names the archive to build.
+EARLY_ROOT_INITS = {
+    '3f30019b37ab44b8375284faeed0efd7ca26bf13e1fba397e29fa4f76c6d09c9': OLD_EARLY_ROOT,
+    'cab3390b3431662c5287687992183509432c906f8b5fe1e6e3b275be27be2899': NEW_EARLY_ROOT,
+}
+# tools/m4-ssd-init, staged by omarchy-m4-boot. While it is absent, the initramfs
+# is kept whole. No early-root archive is shipped: the owner's own is rebuilt.
+EARLY_ROOT_INIT = 'usr/lib/omarchy-m4/early-root/init'
+EARLY_ROOT_CPIO_LIMIT = 64 << 20
+NEWC_MAGICS = (b'070701', b'070702')
+NEWC_TRAILER = b'TRAILER!!!\0'
 PACMAN_LOCK = 'var/lib/pacman/db.lck'
 JOURNAL_DIR = 'var/lib/omarchy-m4/boot-compose'
 JOURNAL = JOURNAL_DIR + '/journal'
@@ -185,6 +216,137 @@ def parse(data):
 
 def join(layout):
     return b''.join(layout[name] for name in ('loader', 'bootargs', 'kernel', 'dtb', 'initramfs'))
+
+
+def align4(value):
+    return (value + 3) & ~3
+
+
+def newc_end(data):
+    """Return the end of the one newc archive at the start of data, or None.
+
+    Every header must be newc and four-byte aligned. The archive ends after
+    its TRAILER!!! entry. Only zero bytes may follow it.
+    """
+    offset = 0
+    while True:
+        if offset + 110 > len(data) or data[offset:offset + 6] not in NEWC_MAGICS:
+            return None
+        try:
+            filesize = int(data[offset + 54:offset + 62], 16)
+            namesize = int(data[offset + 94:offset + 102], 16)
+        except ValueError:
+            return None
+        if namesize < 1:
+            return None
+        name = data[offset + 110:offset + 110 + namesize]
+        if len(name) != namesize or not name.endswith(b'\0'):
+            return None
+        body = align4(offset + 110 + namesize)
+        offset = align4(body + filesize)
+        if offset > align4(len(data)):
+            return None
+        if name == NEWC_TRAILER:
+            end = min(offset, len(data))
+            return end if not data[end:].strip(b'\0') else None
+
+
+def early_root_cpio(early):
+    """The uncompressed CPIO of an early-root gzip, or None."""
+    stream = zlib.decompressobj(31)
+    try:
+        data = stream.decompress(early, EARLY_ROOT_CPIO_LIMIT)
+    except zlib.error:
+        return None
+    if not stream.eof or stream.unused_data or stream.unconsumed_tail:
+        return None
+    return data
+
+
+def replace_init(cpio, init):
+    """The early-root CPIO with its one /init entry's data replaced, or None.
+
+    Headers and every other entry stay byte for byte; the archive is padded
+    to 512 bytes after its trailer, as gen_init_cpio writes it.
+    """
+    end = newc_end(cpio)
+    if end is None:
+        return None
+    out, offset, found = bytearray(), 0, 0
+    while offset < end:
+        filesize = int(cpio[offset + 54:offset + 62], 16)
+        namesize = int(cpio[offset + 94:offset + 102], 16)
+        name = cpio[offset + 110:offset + 110 + namesize]
+        body = align4(offset + 110 + namesize)
+        following = align4(body + filesize)
+        if name == b'init\0':
+            found += 1
+            out += cpio[offset:offset + 54] + b'%08X' % len(init) + cpio[offset + 62:body]
+            out += init + bytes(align4(len(init)) - len(init))
+        else:
+            out += cpio[offset:min(following, end)]
+        offset = following
+    if found != 1:
+        return None
+    return bytes(out) + bytes(-len(out) % 512)
+
+
+def compress_early_root(cpio):
+    """gzip as tools/build-m4-initramfs.py writes it: no name, mtime 0, level 9."""
+    target = io.BytesIO()
+    with gzip.GzipFile(filename='', mode='wb', fileobj=target, mtime=0) as zipped:
+        zipped.write(cpio)
+    return target.getvalue()
+
+
+def split_initramfs(segment):
+    """Return (early-root gzip, firmware CPIO) of an initramfs segment, or None.
+
+    The segment is the m1n1_initramfs tag, its length, the early-root gzip,
+    zero padding to four bytes, then one newc firmware archive. Anything else,
+    including another archive appended after the firmware, is not split.
+    """
+    head = len(INITRAMFS) + 4
+    if segment[:len(INITRAMFS)] != INITRAMFS or len(segment) < head:
+        return None
+    payload = segment[head:]
+    if payload[:3] != GZIP:
+        return None
+    end = gzip_end(payload, 0)
+    if end is None or payload[end:align4(end)].strip(b'\0'):
+        return None
+    firmware = payload[align4(end):]
+    if newc_end(firmware) is None:
+        return None
+    return payload[:end], firmware
+
+
+def join_initramfs(early, firmware):
+    payload = early + bytes(align4(len(early)) - len(early)) + firmware
+    return INITRAMFS + struct.pack('<I', len(payload)) + payload
+
+
+def same_initramfs_owner(source, dest):
+    """Both initramfs segments belong to this machine.
+
+    Equal bytes, or the same firmware CPIO behind two known early-root archives
+    whose CPIOs are equal or an EARLY_ROOT_TRANSITIONS pair.
+    """
+    if source == dest:
+        return True
+    old, new = split_initramfs(source), split_initramfs(dest)
+    if old is None or new is None or old[1] != new[1]:
+        return False
+    old_sha, new_sha = early_root_sha(old[0]), early_root_sha(new[0])
+    if old_sha not in KNOWN_EARLY_ROOTS or new_sha not in KNOWN_EARLY_ROOTS:
+        return False
+    return old_sha == new_sha or (old_sha, new_sha) in EARLY_ROOT_TRANSITIONS
+
+
+def early_root_sha(early):
+    """The SHA-256 of an early-root gzip's CPIO, or None."""
+    cpio = early_root_cpio(early)
+    return None if cpio is None else sha(cpio)
 
 
 def read_regular(path, what):
@@ -305,7 +467,8 @@ def read_snapshot(root, digest):
 
 def same_owner(source, dest):
     """Both boot images keep this machine's arguments, initramfs, and notch choice."""
-    require(source['bootargs'] == dest['bootargs'] and source['initramfs'] == dest['initramfs'],
+    require(source['bootargs'] == dest['bootargs'] and
+            same_initramfs_owner(source['initramfs'], dest['initramfs']),
             'Boot objects do not belong to the same owner')
     require(sha(source['dtb']) in KNOWN_DTBS and sha(dest['dtb']) in KNOWN_DTBS,
             'Boot object carries an unrecognized devicetree')
@@ -331,7 +494,8 @@ def rollback_target(source, dest):
     coherent backlight loader are required. Differing kernels must be one
     permitted reverse pair on the same release. The video pin is the caller's.
     """
-    require(source['bootargs'] == dest['bootargs'] and source['initramfs'] == dest['initramfs'],
+    require(source['bootargs'] == dest['bootargs'] and
+            same_initramfs_owner(source['initramfs'], dest['initramfs']),
             'The rollback copy was not made from this boot.bin or changes notch preference')
     source_dtb, dest_dtb = sha(source['dtb']), sha(dest['dtb'])
     require(source_dtb in KNOWN_DTBS and dest_dtb in KNOWN_DTBS,
@@ -543,6 +707,48 @@ def resume(root, journal):
     return journal
 
 
+def plan_early_root(root, initramfs):
+    """The initramfs for the packaged early-root /init, or None when none is staged.
+
+    The installed early root must be a known archive with a firmware CPIO on a
+    four-byte boundary. Otherwise the initramfs is kept whole, as before any
+    /init was staged, and the receipt says why; the kernel and devicetree still
+    move. A known archive's /init is replaced by the packaged one, and the CPIO
+    must then be the archive that /init names, or nothing is written. A later
+    installed archive than the package is kept, like a later devicetree.
+    """
+    path = root / EARLY_ROOT_INIT
+    if not (path.exists() or path.is_symlink()):
+        return None
+    init = read_regular(path, 'Packaged early-root /init')
+    require(sha(init) in EARLY_ROOT_INITS, 'Packaged early-root /init is not a known one ' + sha(init))
+    new = EARLY_ROOT_INITS[sha(init)]
+    def kept(reason):
+        return {'now': None, 'new': None, 'initramfs': initramfs, 'kept': reason}
+    split = split_initramfs(initramfs)
+    if split is None:
+        return kept('the initramfs is not one early-root archive followed by one firmware archive '
+                    'on a four-byte boundary')
+    early, firmware = split
+    cpio = early_root_cpio(early)
+    if cpio is None:
+        return kept('the early-root archive does not decompress')
+    now = sha(cpio)
+    if now not in KNOWN_EARLY_ROOTS:
+        return kept('unrecognized early-root archive ' + now)
+    lineage = list(KNOWN_EARLY_ROOTS)
+    if lineage.index(now) >= lineage.index(new):
+        return {'now': now, 'new': now, 'initramfs': initramfs}
+    require((now, new) in EARLY_ROOT_TRANSITIONS,
+            'The early-root archive ' + now + ' has no transition to ' + new)
+    rebuilt = replace_init(cpio, init)
+    require(rebuilt is not None and sha(rebuilt) == new,
+            'The early-root archive ' + now + ' does not rebuild to ' + new + ' with the packaged /init')
+    packed = compress_early_root(rebuilt)
+    require(early_root_cpio(packed) == rebuilt, 'The rebuilt early-root archive does not verify')
+    return {'now': now, 'new': new, 'initramfs': join_initramfs(packed, firmware)}
+
+
 def plan(root):
     """Return (current bytes, desired bytes, receipt) for the installed machine."""
     compatible = read_regular(root / COMPATIBLE, 'Devicetree compatible list')
@@ -581,14 +787,24 @@ def plan(root):
         require(len(loader) == 0x110000 and sha(loader) == digest,
                 'Packaged display handoff stage2 differs from its pin')
         now['loader'], new['loader'] = current_loader, digest
-    desired = join({**layout, 'kernel': kernel, 'dtb': dtb, 'loader': loader})
+    initramfs = layout['initramfs']
+    early = plan_early_root(root, initramfs)
+    if early is not None:
+        now['early_root'], new['early_root'] = early['now'], early['new']
+        initramfs = early['initramfs']
+    desired = join({**layout, 'kernel': kernel, 'dtb': dtb, 'loader': loader, 'initramfs': initramfs})
     result = parse(desired)
-    require(all(result[name] == layout[name] for name in ('bootargs', 'initramfs')) and
+    require(result['bootargs'] == layout['bootargs'] and result['initramfs'] == initramfs and
+            same_initramfs_owner(layout['initramfs'], initramfs) and
             result['loader'] == loader and result['kernel'] == kernel and result['dtb'] == dtb,
             'Composed boot.bin verification failed')
     receipt = {'boot': str(boot_path), 'boot_sha256': sha(current), 'kernel_sha256': new['kernel'],
                'kernel_release': KNOWN_KERNELS[new['kernel']], 'devicetree_sha256': new['dtb'],
                'devicetree_release': KNOWN_DTBS[new['dtb']], 'applied': False}
+    if early is not None and 'kept' in early:
+        receipt['early_root'] = 'kept whole: ' + early['kept']
+    elif early is not None:
+        receipt.update(early_root_sha256=new['early_root'], early_root_release=KNOWN_EARLY_ROOTS[new['early_root']])
     if desired == current:
         receipt['status'] = 'current'
     else:
@@ -706,6 +922,8 @@ def journal_changes(journal):
         changes.append('dtb')
     if source['loader'] != dest['loader']:
         changes.append('loader')
+    if source['initramfs'] != dest['initramfs']:
+        changes.append('early_root')
     return changes
 
 

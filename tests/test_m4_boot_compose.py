@@ -2272,6 +2272,281 @@ class ComposeTests(unittest.TestCase):
                 self.assertFalse((machine.root / MODULE.PACMAN_LOCK).exists())
 
 
+def newc(entries):
+    """A newc archive of (name, data) regular files, with its trailer."""
+    out = b''
+    for index, (name, data) in enumerate(list(entries) + [('TRAILER!!!', b'')]):
+        encoded = name.encode() + b'\0'
+        fields = (index + 1, 0o100644 if name != 'TRAILER!!!' else 0, 0, 0, 1, 0, len(data), 0, 0, 0, 0,
+                  len(encoded), 0)
+        out += b'070701' + b''.join(b'%08X' % field for field in fields) + encoded
+        out += bytes(-len(out) % 4)
+        out += data + bytes(-len(data) % 4)
+    return out
+
+
+INIT1 = b'#!/bin/sh\ninsmod /lib/modules/nvme-apple.ko\n'
+INIT2 = b'#!/bin/sh\ninsmod /lib/modules/nvme-apple.ko flush_interval=0\n'
+INIT3 = b'#!/bin/sh\nunknown\n'
+
+
+def early_cpio(init):
+    """A portable early-root CPIO whose /init is init, padded to 512 bytes like gen_init_cpio."""
+    data = newc([('bin/busybox', b'\x7fELF busybox'), ('init', init), ('lib/m4-ssd-root.sh', b'resolve_root() { :; }\n')])
+    return data + bytes(-len(data) % 512)
+
+
+def early_root(init):
+    """The early-root gzip of early_cpio(init), as tools/build-m4-initramfs.py writes it."""
+    return gzip.compress(early_cpio(init), mtime=0)
+
+
+E1, E2, E3 = early_root(INIT1), early_root(INIT2), early_root(INIT3)
+OWNER_FIRMWARE = newc([('lib/firmware/brcm/owner.bin', b'owner radio firmware'), ('lib/firmware/apple/x.dat', b'x' * 37)])
+
+
+def owner_initramfs(early, firmware=OWNER_FIRMWARE, pad=True):
+    payload = early + (bytes(-len(early) % 4) if pad else b'') + firmware
+    return b'm1n1_initramfs' + struct.pack('<I', len(payload)) + payload
+
+
+def tables(inits=(INIT1, INIT2)):
+    """Patch the early-root tables to the fixtures: lineage in the order of inits."""
+    cpios = [sha(early_cpio(init)) for init in inits]
+    return (mock.patch.dict(MODULE.KNOWN_EARLY_ROOTS, {cpio: 'r%d' % index for index, cpio in enumerate(cpios)},
+                            clear=True),
+            mock.patch.dict(MODULE.EARLY_ROOT_INITS, {sha(init): cpio for init, cpio in zip(inits, cpios)},
+                            clear=True),
+            mock.patch.object(MODULE, 'EARLY_ROOT_TRANSITIONS',
+                              {(a, b) for a in cpios for b in cpios if a != b}))
+
+
+class EarlyRootTests(unittest.TestCase):
+    """The early-root gzip moves only between known archives; the firmware CPIO stays.
+
+    omarchy-m4-boot ships no early-root archive, only the /init of the known
+    one. While it stages none the initramfs is kept whole, as every test above
+    checks. With one staged, an installed archive that is not known, with a
+    newc firmware CPIO on a four-byte boundary and nothing after it, is kept
+    whole while the kernel and devicetree still move. Replacing a known
+    archive's /init must give the archive that /init names, or nothing is
+    written.
+    """
+
+    def machine(self, installed=E1, init=INIT2, firmware=OWNER_FIRMWARE, pad=True, initramfs=None):
+        for patcher in tables():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        if initramfs is None:
+            initramfs = owner_initramfs(installed, firmware, pad)
+        machine = Machine(self, boot_bytes=boot(initramfs=initramfs), package_dtb=D1)
+        if init is not None:
+            machine.put(MODULE.EARLY_ROOT_INIT, init)
+        return machine
+
+    def test_real_tables_name_alpha1_and_178(self):
+        self.assertEqual(MODULE.KNOWN_EARLY_ROOTS, {
+            'fc173dd4546456ae5986292a3d9ce2bd8d20788d4d8eec4b54861fa47882dc37': 'v0.1.0-alpha.1',
+            'bc94f7f58bb6a6c1d475f54d69b09d499668a6fdb8986ff0f12db8e7dbd2a0c6': 'flush-interval-0'})
+        old, new = MODULE.KNOWN_EARLY_ROOTS
+        self.assertEqual(list(MODULE.KNOWN_EARLY_ROOTS), [old, new])
+        self.assertEqual(MODULE.EARLY_ROOT_TRANSITIONS, {(old, new), (new, old)})
+        self.assertEqual(MODULE.EARLY_ROOT_INITS, {
+            '3f30019b37ab44b8375284faeed0efd7ca26bf13e1fba397e29fa4f76c6d09c9': old,
+            'cab3390b3431662c5287687992183509432c906f8b5fe1e6e3b275be27be2899': new})
+
+    def test_packaged_init_is_the_178_one(self):
+        init = (ROOT / 'tools/m4-ssd-init').read_bytes()
+        self.assertEqual(MODULE.EARLY_ROOT_INITS[sha(init)], MODULE.NEW_EARLY_ROOT)
+        self.assertIn(b'flush_interval=0', init)
+
+    def test_swaps_only_the_early_root(self):
+        machine = self.machine()
+        before = machine.boot
+        code, out, err = machine.run('--apply')
+        self.assertEqual((code, err), (0, ''))
+        receipt = json.loads(out)
+        self.assertEqual(receipt['changes'], ['early_root'])
+        self.assertEqual((receipt['early_root_sha256'], receipt['early_root_release']),
+                         (sha(early_cpio(INIT2)), 'r1'))
+        self.assertEqual(machine.boot, boot(initramfs=owner_initramfs(E2)))
+        self.assertEqual(machine.previous, before)
+        early, firmware = MODULE.split_initramfs(MODULE.parse(machine.boot)['initramfs'])
+        self.assertEqual((early, firmware), (E2, OWNER_FIRMWARE))
+
+    def test_rebuild_matches_the_builder_both_ways(self):
+        self.assertEqual(MODULE.replace_init(early_cpio(INIT1), INIT2), early_cpio(INIT2))
+        self.assertEqual(MODULE.replace_init(early_cpio(INIT2), INIT1), early_cpio(INIT1))
+        self.assertEqual(MODULE.compress_early_root(early_cpio(INIT2)), E2)
+        self.assertEqual(MODULE.early_root_cpio(E2), early_cpio(INIT2))
+        self.assertIsNone(MODULE.replace_init(newc([('bin/busybox', b'x')]), INIT2))
+        twice = newc([('init', INIT1), ('init', INIT1)])
+        self.assertIsNone(MODULE.replace_init(twice, INIT2))
+        for bad in (E2[:-1], E2 + b'\0', E2 + gzip.compress(b'x'), b'not gzip'):
+            self.assertIsNone(MODULE.early_root_cpio(bad))
+
+    def test_installed_archive_from_another_zlib_is_recognized(self):
+        other = gzip.compress(early_cpio(INIT1), compresslevel=1, mtime=0)
+        self.assertNotEqual(other, E1)
+        machine = self.machine(installed=other)
+        self.assertEqual(machine.run('--apply')[0], 0)
+        self.assertEqual(machine.boot, boot(initramfs=owner_initramfs(E2)))
+
+    def test_firmware_stays_on_a_four_byte_boundary(self):
+        variants, seed = {}, 0
+        while len(variants) < 4:
+            init = b'#!/bin/sh\nflush_interval=0 ' + b'x' * seed + b'\n'
+            variants.setdefault(len(early_root(init)) % 4, init)
+            seed += 1
+        for remainder, init in sorted(variants.items()):
+            with self.subTest(remainder=remainder):
+                machine = self.machine(init=None)
+                patches = tables((INIT1, init))
+                with patches[0], patches[1], patches[2]:
+                    machine.put(MODULE.EARLY_ROOT_INIT, init)
+                    self.assertEqual(machine.run('--apply')[0], 0)
+                packed = early_root(init)
+                segment = MODULE.parse(machine.boot)['initramfs']
+                payload = segment[18:]
+                start = (len(packed) + 3) & ~3
+                self.assertEqual(payload[:len(packed)], packed)
+                self.assertEqual(payload[len(packed):start], bytes(start - len(packed)))
+                self.assertEqual(payload[start:], OWNER_FIRMWARE)
+                self.assertEqual(struct.unpack('<I', segment[14:18])[0], len(payload))
+
+    def test_rollback_restores_byte_for_byte(self):
+        machine = self.machine()
+        original = machine.boot
+        self.assertEqual(machine.run('--apply')[0], 0)
+        swapped = machine.boot
+        code, out, err = machine.run('--rollback', '--apply')
+        self.assertEqual((code, err), (0, ''), out)
+        self.assertEqual(machine.boot, original)
+        self.assertEqual(machine.previous, swapped)
+        self.assertTrue((machine.root / BOOT_HOLD).exists())
+
+    def test_already_current_and_newer_installed_are_kept(self):
+        for installed, init in ((E2, INIT2), (E2, INIT1), (E1, INIT1)):
+            with self.subTest(installed=sha(installed)[:8], init=sha(init)[:8]):
+                machine = self.machine(installed=installed, init=init)
+                before = machine.boot
+                code, out, _ = machine.run('--apply')
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out)['status'], 'current')
+                self.assertEqual(json.loads(out)['early_root_sha256'], MODULE.early_root_sha(installed))
+                self.assertEqual((machine.boot, machine.previous), (before, None))
+
+    def test_no_staged_init_keeps_the_initramfs(self):
+        machine = self.machine(init=None, initramfs=owner_initramfs(E3))
+        code, out, _ = machine.run('--apply')
+        self.assertEqual(code, 0)
+        self.assertNotIn('early_root_sha256', json.loads(out))
+
+    def assert_refused(self, machine, message):
+        before = machine.boot
+        code, _, err = machine.run('--apply')
+        self.assertEqual(code, 1)
+        self.assertIn(message, err)
+        self.assertIn('boot.bin was not changed.', err)
+        self.assertEqual((machine.boot, machine.previous), (before, None))
+
+    def assert_kept_whole(self, machine, reason):
+        """The early root stays as installed; the devicetree still moves."""
+        initramfs = MODULE.parse(machine.boot)['initramfs']
+        machine.put(MODULE.DTB, D2)
+        code, out, err = machine.run('--apply')
+        self.assertEqual((code, err), (0, ''), out)
+        receipt = json.loads(out)
+        self.assertEqual(receipt['changes'], ['dtb'])
+        self.assertIn(reason, receipt['early_root'])
+        self.assertTrue(receipt['early_root'].startswith('kept whole: '))
+        self.assertNotIn('early_root_sha256', receipt)
+        result = MODULE.parse(machine.boot)
+        self.assertEqual((result['initramfs'], result['dtb']), (initramfs, D2))
+
+    def test_unknown_installed_archive_is_kept_whole(self):
+        self.assert_kept_whole(self.machine(installed=E3), 'unrecognized early-root archive ' + sha(early_cpio(INIT3)))
+
+    def test_unknown_packaged_init_is_refused(self):
+        self.assert_refused(self.machine(init=INIT3), 'not a known one')
+        self.assert_refused(self.machine(init=INIT2 + b'\n'), 'not a known one')
+
+    def test_archive_that_does_not_rebuild_is_refused(self):
+        # A known archive whose other files differ: replacing /init alone cannot give the target.
+        other = newc([('bin/busybox', b'\x7fELF another busybox'), ('init', INIT1)])
+        other += bytes(-len(other) % 512)
+        machine = self.machine(installed=gzip.compress(other, mtime=0))
+        MODULE.KNOWN_EARLY_ROOTS.clear()
+        MODULE.KNOWN_EARLY_ROOTS.update({sha(other): 'r0', sha(early_cpio(INIT2)): 'r1'})
+        MODULE.EARLY_ROOT_TRANSITIONS.add((sha(other), sha(early_cpio(INIT2))))
+        self.assert_refused(machine, 'does not rebuild to')
+
+    def test_undecompressable_archive_is_kept_whole(self):
+        broken = E1[:20] + bytes(8) + E1[28:]
+        self.assertIsNone(MODULE.early_root_cpio(broken))
+        self.assert_kept_whole(self.machine(installed=broken), 'four-byte boundary')
+
+    def test_misaligned_firmware_is_kept_whole(self):
+        self.assertNotEqual(len(E2) % 4, 0, 'the fixture must need padding')
+        self.assert_kept_whole(self.machine(installed=E2, init=INIT1, pad=False), 'four-byte boundary')
+
+    def test_appended_archive_is_kept_whole(self):
+        overlay = newc([('init', b'#!/bin/sh\ntest\n')])
+        tail = bytes(-len(OWNER_FIRMWARE) % 4) + overlay
+        self.assert_kept_whole(self.machine(firmware=OWNER_FIRMWARE + tail), 'four-byte boundary')
+
+    def test_not_a_newc_firmware_is_kept_whole(self):
+        self.assert_kept_whole(self.machine(firmware=b'070701 owner firmware'), 'four-byte boundary')
+        self.assert_kept_whole(self.machine(initramfs=INITRAMFS), 'four-byte boundary')
+
+    def test_sandbox_style_initramfs_is_kept_whole(self):
+        # tools/ci/m4-channel-e2e.py's boot.bin: no real early root.
+        payload = b'\x1f\x8bsandbox base cpio' + b'070701 sandbox owner firmware'
+        fake = b'm1n1_initramfs' + struct.pack('<I', len(payload)) + payload
+        self.assert_kept_whole(self.machine(initramfs=fake), 'four-byte boundary')
+
+    def test_devicetree_and_early_root_together(self):
+        machine = self.machine()
+        machine.put(MODULE.DTB, D2)
+        code, out, _ = machine.run('--apply')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['changes'], ['dtb', 'early_root'])
+        self.assertEqual(machine.boot, boot(dtb=D2, initramfs=owner_initramfs(E2)))
+
+    def test_owner_check(self):
+        self.machine(init=None)
+        same = MODULE.same_initramfs_owner
+        self.assertTrue(same(owner_initramfs(E1), owner_initramfs(E2)))
+        self.assertTrue(same(owner_initramfs(E3), owner_initramfs(E3)))
+        relevel = gzip.compress(early_cpio(INIT1), compresslevel=1, mtime=0)
+        self.assertTrue(same(owner_initramfs(relevel), owner_initramfs(E1)))
+        other = newc([('lib/firmware/brcm/owner.bin', b'another owner')])
+        self.assertFalse(same(owner_initramfs(E1), owner_initramfs(E2, other)))
+        self.assertFalse(same(owner_initramfs(E1), owner_initramfs(E3)))
+        self.assertNotEqual(len(E2) % 4, 0, 'the fixture must need padding')
+        self.assertFalse(same(owner_initramfs(E1), owner_initramfs(E2, pad=False)))
+        with mock.patch.object(MODULE, 'EARLY_ROOT_TRANSITIONS', set()):
+            self.assertFalse(same(owner_initramfs(E1), owner_initramfs(E2)))
+
+    def test_rollback_refuses_another_owners_firmware(self):
+        machine = self.machine()
+        self.assertEqual(machine.run('--apply')[0], 0)
+        other = newc([('lib/firmware/brcm/owner.bin', b'another owner')])
+        machine.put(MODULE.BOOT + MODULE.PREVIOUS, boot(initramfs=owner_initramfs(E1, other)))
+        before = machine.boot
+        code, _, err = machine.run('--rollback', '--apply')
+        self.assertEqual(code, 1)
+        self.assertIn('not made from this boot.bin', err)
+        self.assertEqual(machine.boot, before)
+
+    def test_newc_parser(self):
+        self.assertEqual(MODULE.newc_end(OWNER_FIRMWARE), len(OWNER_FIRMWARE))
+        self.assertEqual(MODULE.newc_end(OWNER_FIRMWARE + bytes(512)), len(OWNER_FIRMWARE))
+        for bad in (b'', OWNER_FIRMWARE[:-1].rstrip(b'\0')[:-4], b'070707' + OWNER_FIRMWARE[6:],
+                    OWNER_FIRMWARE + b'\1', OWNER_FIRMWARE[:54] + b'zzzzzzzz' + OWNER_FIRMWARE[62:]):
+            self.assertIsNone(MODULE.newc_end(bad))
+
+
 def video_with_pin(raw, pin):
     """Parsed manifest with only ``boot_kernel_sha256`` replaced."""
     document = json.loads(raw)
